@@ -861,3 +861,8 @@ textarea.glw-expand-text {
     line-height: 1.6;
     padding: 10px 12px;
 }
+
+/* Пресеты прокси: выпадашка и две кнопки в одну строку. */
+.glw-settings .glw-preset-row { display: flex; gap: 6px; align-items: center; }
+.glw-settings .glw-preset-row select.text_pole { flex: 1 1 auto; min-width: 0; width: auto; }
+.glw-settings .glw-preset-row .menu_button { flex: 0 0 auto; width: auto; min-width: 2.2em; margin: 0; }

@@ -448,6 +448,11 @@ const defaultSettings = Object.freeze({
     gptKey: '',
     gptEndpoint: '',
     gptModel: '',
+    // Как уходят рефы: 'edits' — файлами на /v1/images/edits, 'generations' — полем image в JSON.
+    gptRefMode: 'edits',
+    // Пресеты прокси: { id, name, key, endpoint, model }.
+    gptPresets: [],
+    gptPresetId: '',
     // Пусто — не отправлять, прокся возьмёт своё по умолчанию.
     gptQuality: 'standard',
     // Размер картинки для каждой рамки.
@@ -538,6 +543,8 @@ function getSettings() {
     }
     if (!Array.isArray(settings.styles)) settings.styles = [];
     if (!Array.isArray(settings.mailbox)) settings.mailbox = [];
+    if (!Array.isArray(settings.gptPresets)) settings.gptPresets = [];
+    if (settings.gptRefMode !== 'generations') settings.gptRefMode = 'edits';
     if (!Array.isArray(settings.presets) || settings.presets.length === 0) {
         settings.presets = structuredClone(defaultSettings.presets);
     }
@@ -562,6 +569,91 @@ function getSettings() {
 
 function saveSettings() {
     getContext().saveSettingsDebounced();
+}
+
+// ─── Пресеты прокси (ключ + адрес + модель) ──────────────────────────────
+
+function gptPresetMatches(preset, settings) {
+    return preset.key === settings.gptKey && preset.endpoint === settings.gptEndpoint && preset.model === settings.gptModel;
+}
+
+/** Выпадашка пресетов: показывает тот, чьи значения сейчас в полях; иначе заглушку. */
+function renderGptPresetSelect() {
+    const select = document.getElementById('glw_gpt_preset');
+    if (!select) return;
+    const settings = getSettings();
+    const current = settings.gptPresets.find(p => gptPresetMatches(p, settings));
+    select.innerHTML = '<option value="">— Пресеты —</option>'
+        + settings.gptPresets.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
+    select.value = current ? current.id : '';
+}
+
+function applyGptPreset(id) {
+    const settings = getSettings();
+    const preset = settings.gptPresets.find(p => p.id === id);
+    if (!preset) {
+        renderGptPresetSelect();
+        return;
+    }
+    settings.gptKey = preset.key;
+    settings.gptEndpoint = preset.endpoint;
+    settings.gptModel = preset.model;
+    settings.gptPresetId = preset.id;
+    const fields = { glw_gpt_key: preset.key, glw_gpt_endpoint: preset.endpoint, glw_gpt_model: preset.model };
+    for (const [fieldId, value] of Object.entries(fields)) {
+        const input = document.getElementById(fieldId);
+        if (input) input.value = value;
+    }
+    saveSettings();
+    renderGptPresetSelect();
+    toastr.success(`Пресет «${preset.name}» выбран`, TOAST_TITLE, { timeOut: 1500 });
+}
+
+async function saveGptPreset() {
+    const context = getContext();
+    const settings = getSettings();
+    if (!settings.gptKey && !settings.gptEndpoint && !settings.gptModel) {
+        toastr.warning('Нечего сохранять: ключ, адрес и модель пустые', TOAST_TITLE, { timeOut: 3000 });
+        return;
+    }
+    const current = settings.gptPresets.find(p => gptPresetMatches(p, settings))
+        || settings.gptPresets.find(p => p.id === settings.gptPresetId);
+    const answer = await context.callGenericPopup('Название пресета', context.POPUP_TYPE.INPUT, current?.name || '');
+    if (typeof answer !== 'string') return;
+    const name = answer.trim();
+    if (!name) return;
+    const data = { key: settings.gptKey, endpoint: settings.gptEndpoint, model: settings.gptModel };
+    const existing = settings.gptPresets.find(p => p.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+        Object.assign(existing, data);
+        settings.gptPresetId = existing.id;
+        toastr.success(`Пресет «${existing.name}» обновлён`, TOAST_TITLE, { timeOut: 2000 });
+    } else {
+        const id = `gp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+        settings.gptPresets.push({ id, name, ...data });
+        settings.gptPresetId = id;
+        toastr.success(`Пресет «${name}» сохранён`, TOAST_TITLE, { timeOut: 2000 });
+    }
+    saveSettings();
+    renderGptPresetSelect();
+}
+
+async function deleteGptPreset() {
+    const context = getContext();
+    const settings = getSettings();
+    const select = document.getElementById('glw_gpt_preset');
+    const preset = settings.gptPresets.find(p => p.id === select?.value);
+    if (!preset) {
+        toastr.info('Выбери пресет, который удалить', TOAST_TITLE, { timeOut: 2500 });
+        return;
+    }
+    const answer = await context.callGenericPopup(`Удалить пресет «${escapeHtml(preset.name)}»?`, context.POPUP_TYPE.CONFIRM);
+    if (answer !== context.POPUP_RESULT.AFFIRMATIVE) return;
+    settings.gptPresets = settings.gptPresets.filter(p => p.id !== preset.id);
+    if (settings.gptPresetId === preset.id) settings.gptPresetId = '';
+    saveSettings();
+    renderGptPresetSelect();
+    toastr.info(`Пресет «${preset.name}» удалён`, TOAST_TITLE, { timeOut: 2000 });
 }
 
 function getActivePreset() {
@@ -1344,12 +1436,15 @@ const DRAW_TIMEOUT_MS = 300000;
 // это обычно ошибка в самом запросе, повтор ничего не даст.
 const DRAW_RETRY_DELAYS = [5000, 15000, 30000];
 
-/** Полный адрес генерации: к базе дописывается /v1/images/generations. */
-function getGptUrl() {
+/**
+ * Адрес запроса к проксе. kind — 'generations' или 'edits'. Endpoint можно писать
+ * только доменом, с /v1 или полным до /images/generations или /images/edits.
+ */
+function getGptUrl(kind = 'generations') {
     const raw = String(getSettings().gptEndpoint || '').trim().replace(/\/+$/, '');
-    if (/\/images\/generations$/i.test(raw)) return raw;
-    if (/\/v1$/i.test(raw)) return `${raw}/images/generations`;
-    return `${raw}/v1/images/generations`;
+    if (/\/images\/(generations|edits)$/i.test(raw)) return raw.replace(/\/(generations|edits)$/i, `/${kind}`);
+    if (/\/v1$/i.test(raw)) return `${raw}/images/${kind}`;
+    return `${raw}/v1/images/${kind}`;
 }
 
 /** «1792×1024», «1792 х 1024» → «1792x1024». */
@@ -1398,19 +1493,19 @@ function isRetryableStatus(status) {
 }
 
 /** Один запрос в проксю. Возвращает data URL или http-ссылку на картинку. */
-async function requestGpt(body, signal) {
+async function requestGpt(request, signal) {
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), DRAW_TIMEOUT_MS);
     const onAbort = () => timeout.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-        const response = await fetch(getGptUrl(), {
+        // JSON — обычный запрос; FormData — edits: Content-Type с границей браузер ставит сам.
+        const headers = { Authorization: `Bearer ${String(getSettings().gptKey || '').trim()}` };
+        if (request.json) headers['Content-Type'] = 'application/json';
+        const response = await fetch(request.url, {
             method: 'POST',
-            headers: {
-                Authorization: `Bearer ${String(getSettings().gptKey || '').trim()}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(body),
+            headers,
+            body: request.body,
             signal: timeout.signal,
         });
         if (!response.ok) {
@@ -1421,7 +1516,9 @@ async function requestGpt(body, signal) {
         }
         const result = await response.json();
         const item = Array.isArray(result?.data) ? result.data[0] : null;
-        if (item?.b64_json) return `data:image/png;base64,${item.b64_json}`;
+        const format = String(result?.output_format || 'png').toLowerCase().replace('jpg', 'jpeg');
+        const mime = ['png', 'jpeg', 'webp'].includes(format) ? format : 'png';
+        if (item?.b64_json) return `data:image/${mime};base64,${item.b64_json}`;
         const url = item?.url || result?.url;
         if (!url) throw new Error('в ответе прокси нет картинки');
         return url;
@@ -1530,6 +1627,13 @@ function pickRefsForPrompt(prompt) {
         .slice(0, MAX_REFS);
 }
 
+/** Файл рефа с сервера таверны → Blob (для отправки файлом в edits). */
+async function loadRefBlob(path, signal) {
+    const response = await fetch(path, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.blob();
+}
+
 /** Файл рефа с сервера таверны → data URL. */
 async function loadRefDataUrl(path, signal) {
     const response = await fetch(path, { signal });
@@ -1614,10 +1718,10 @@ async function runDraw(target) {
 
     // Рефы: читаем файлы; битый реф пропускаем, рисуем без него.
     const refNames = [];
-    const refImages = [];
+    const refBlobs = [];
     for (const entry of pickRefsForPrompt(data.prompt)) {
         try {
-            refImages.push(await loadRefDataUrl(entry.path, job.controller.signal));
+            refBlobs.push(await loadRefBlob(entry.path, job.controller.signal));
             refNames.push(entry.name.split(',')[0].trim() || '?');
         } catch (error) {
             if (error?.name === 'AbortError') break;
@@ -1625,11 +1729,32 @@ async function runDraw(target) {
             toastr.warning(`Реф «${entry.name || '?'}» не найден, рисую без него`, TOAST_TITLE, { timeOut: 4000 });
         }
     }
-    if (refImages.length) {
-        body.prompt = `${REF_PROMPT_INSTRUCTION}\n\n${finalPrompt}`;
-        body.image = refImages.length === 1 ? refImages[0] : refImages;
+    const useEdits = refBlobs.length > 0 && settings.gptRefMode !== 'generations';
+    let request;
+    if (refBlobs.length) body.prompt = `${REF_PROMPT_INSTRUCTION}\n\n${finalPrompt}`;
+    if (useEdits) {
+        // Стандартный способ OpenAI: multipart, рефы файлами в поле image[].
+        const form = new FormData();
+        form.append('model', model);
+        form.append('prompt', body.prompt);
+        form.append('size', size);
+        form.append('n', '1');
+        if (quality) form.append('quality', quality);
+        refBlobs.forEach((blob, index) => {
+            const type = /^image\//i.test(blob.type) ? blob.type : 'image/png';
+            form.append('image[]', new File([blob], `ref${index + 1}.${type.split('/')[1].replace('jpeg', 'jpg')}`, { type }));
+        });
+        request = { url: getGptUrl('edits'), body: form, json: false };
+    } else {
+        if (refBlobs.length) {
+            const refImages = [];
+            for (const blob of refBlobs) refImages.push(await readFileAsDataUrl(blob));
+            body.image = refImages.length === 1 ? refImages[0] : refImages;
+        }
+        request = { url: getGptUrl('generations'), body: JSON.stringify(body), json: true };
     }
-    glwLog('INFO', `Рисую #${target.messageId}: ${model}, ${size}, качество «${quality || 'по умолчанию'}», стиль «${style?.name || 'нет'}», рефы: ${refNames.join(', ') || 'нет'}`, body.prompt);
+    const way = useEdits ? 'edits, поле image[]' : (refBlobs.length ? 'generations, поле image' : 'generations');
+    glwLog('INFO', `Рисую #${target.messageId}: ${model}, ${size}, качество «${quality || 'по умолчанию'}», стиль «${style?.name || 'нет'}», рефы: ${refNames.join(', ') || 'нет'}, способ: ${way}`, body.prompt);
 
     let path = null;
     let failure = null;
@@ -1637,7 +1762,7 @@ async function runDraw(target) {
         let imageUrl = null;
         for (let attempt = 0; ; attempt++) {
             try {
-                imageUrl = await requestGpt(body, job.controller.signal);
+                imageUrl = await requestGpt(request, job.controller.signal);
                 break;
             } catch (error) {
                 const retryable = error?.name !== 'AbortError' && isRetryableStatus(error?.status);
@@ -3350,11 +3475,20 @@ function buildSettingsPanel() {
                             <i class="fa-solid fa-chevron-down glw-cat-chevron"></i>
                         </button>
                         <div class="glw-cat-body" hidden>
+                    <label for="glw_gpt_preset" class="glw-label">Пресет прокси</label>
+                    <div class="glw-preset-row">
+                        <select id="glw_gpt_preset" class="text_pole"></select>
+                        <div class="menu_button menu_button_icon" id="glw_gpt_preset_save" title="Сохранить пресет"><i class="fa-solid fa-floppy-disk"></i></div>
+                        <div class="menu_button menu_button_icon" id="glw_gpt_preset_del" title="Удалить пресет"><i class="fa-solid fa-trash-can"></i></div>
+                    </div>
+                    <div class="glw-hint">В пресете хранятся ключ, Endpoint URL и модель. Выбрал пресет — поля подставились.</div>
+
                     <label for="glw_gpt_key" class="glw-label">Ключ</label>
                     <input type="password" id="glw_gpt_key" class="text_pole" autocomplete="off" value="${escapeHtml(settings.gptKey)}">
 
                     <label for="glw_gpt_endpoint" class="glw-label">Endpoint URL</label>
                     <input type="text" id="glw_gpt_endpoint" class="text_pole" autocomplete="off" value="${escapeHtml(settings.gptEndpoint)}">
+                    <div class="glw-hint">Любой OpenAI-совместимый адрес: можно только домен, с /v1 или полный до /images/generations или /images/edits.</div>
 
                     <label for="glw_gpt_model" class="glw-label">Модель</label>
                     <input type="text" id="glw_gpt_model" class="text_pole" autocomplete="off" value="${escapeHtml(settings.gptModel)}">
@@ -3362,6 +3496,13 @@ function buildSettingsPanel() {
                     <label for="glw_gpt_quality" class="glw-label">Качество</label>
                     <input type="text" id="glw_gpt_quality" class="text_pole" autocomplete="off" value="${escapeHtml(settings.gptQuality)}">
                     <div class="glw-hint">Пусто — не отправлять, прокся возьмёт своё по умолчанию.</div>
+
+                    <label for="glw_gpt_ref_mode" class="glw-label">Рефы уходят через</label>
+                    <select id="glw_gpt_ref_mode" class="text_pole">
+                        <option value="edits" ${settings.gptRefMode !== 'generations' ? 'selected' : ''}>edits (файлами)</option>
+                        <option value="generations" ${settings.gptRefMode === 'generations' ? 'selected' : ''}>generations (полем image)</option>
+                    </select>
+                    <div class="glw-hint">Через edits рефы читаются у прокси, которые умеют /v1/images/edits. Если прокся edits не знает, переключи на generations.</div>
 
                     <div class="glw-label">Размеры</div>
                     <div class="glw-aspect-grid">
@@ -3517,6 +3658,21 @@ function buildSettingsPanel() {
     bindText('glw_gpt_endpoint', 'gptEndpoint');
     bindText('glw_gpt_model', 'gptModel');
     bindText('glw_gpt_quality', 'gptQuality');
+
+    document.getElementById('glw_gpt_ref_mode').addEventListener('change', (e) => {
+        getSettings().gptRefMode = e.target.value === 'generations' ? 'generations' : 'edits';
+        saveSettings();
+    });
+
+    // Пресеты прокси. Выбранный пресет подсвечивается по значениям в полях, поэтому
+    // после ручной правки выпадашка сама возвращается к заглушке.
+    renderGptPresetSelect();
+    for (const fieldId of ['glw_gpt_key', 'glw_gpt_endpoint', 'glw_gpt_model']) {
+        document.getElementById(fieldId).addEventListener('change', renderGptPresetSelect);
+    }
+    document.getElementById('glw_gpt_preset').addEventListener('change', (e) => applyGptPreset(e.target.value));
+    document.getElementById('glw_gpt_preset_save').addEventListener('click', saveGptPreset);
+    document.getElementById('glw_gpt_preset_del').addEventListener('click', deleteGptPreset);
 
     for (const input of document.querySelectorAll('.glw-aspect-grid input[data-size]')) {
         input.addEventListener('change', (e) => {
