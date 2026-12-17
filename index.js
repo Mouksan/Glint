@@ -262,8 +262,7 @@ Realistic candid photographs with natural color grading, anatomically correct pe
 Avoid: bad anatomy, distorted anatomy, deformed body, extra limbs, extra arms, extra legs, missing limbs, extra fingers, missing fingers, fused fingers, mutated hands, malformed hands, twisted wrists, broken joints, long neck, disproportionate body, duplicated body, merged bodies, tangled limbs, plastic skin, airbrushed skin, doll face, 3D render, CGI, blurry, low quality, flat lighting, muddy colors, watermark, logo, captions, speech bubbles, readable text in doodles, thick colorful doodles, filled colored drawings, tilted frames, polaroid borders, wide empty black areas, thick gutters, more than 3 frames, more than one music player, objects without characters, empty room, characters looking into the camera, inconsistent faces, changing outfits.`;
 
 // «Дудлы с чиби» — коллаж с дудлами без плеера: 2-3 кадра на выбор модели
-// и необязательный чибик белой линией, в стиле остальных дудлов (первый текст,
-// на котором вышел удачный мотылёк); подкрашены только эмоции.
+// и необязательный чибик.
 const GPT_DOODLE_CHIBI_INSTRUCTION = `${GPT_COLLAGE_HEAD}
 
 PHOTO COLLAGE WITH HAND-DRAWN DOODLES, vertical 2:3 canvas, black only as thin even gutters between frames. Visualize the latest roleplay message (the POST) as a comic-style page of 2 or 3 candid photographs.
@@ -301,7 +300,7 @@ Thin white hand-drawn doodles like pencil, gel pen or chalk: slightly wobbly, li
 
 === CHIBI (optional, your call) ===
 Add ONE chibi only when the scene has a clear emotion worth exaggerating (embarrassment, jealousy, smugness, panic, sulking, giddy joy); skip it for a neutral scene.
-The chibi is one of the named characters, named in the prompt, drawn in the SAME thin white hand-drawn line as the doodles, just bigger and more detailed than the small figures: big head, tiny body, recognizable hair and outfit silhouette, an exaggerated reaction (blush, tears, spiral eyes, steam puffs, sparkles, a sulky pout). White line art, white figure; only the emotion is softly colored in pale pastel (light blue tears, pink blush), nothing else colored, no shading.
+The chibi is one of the named characters, named in the prompt: big head, tiny body, recognizable hair and outfit silhouette, an exaggerated reaction (blush, tears, spiral eyes, steam puffs, sparkles, a sulky pout). White line art, white figure; only the emotion is softly colored in pale pastel (light blue tears, pink blush), nothing else colored, no shading.
 It sits in a lower corner, partly overlapping a frame edge, never over a face or hand. Only the chibi is stylized; the photos stay realistic.
 
 === STYLE SUFFIX (append verbatim) ===
